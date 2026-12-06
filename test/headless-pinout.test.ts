@@ -1,5 +1,8 @@
+// @vitest-environment node
 import { expect, it } from 'vitest';
-import { resolvePinout } from '../src/parser/headless-pinout';
+import { readFile } from 'node:fs/promises';
+import { build } from 'esbuild';
+import { normalizePinout, resolvePinout } from '../src/parser/headless-pinout';
 import type { McuJsonDocument } from '../src/parser/mcu-json-parser';
 
 const remap = 'AFIO.MAPR.TIM1_REMAP';
@@ -38,16 +41,58 @@ it('rejects two assignments to the same bonded position under a fixed remap', ()
     .toThrow(expect.objectContaining({ code: 'incompatible' }));
 });
 
-it('reports absent package or route and unsupported schema or family', () => {
+it('reports absent package or route and unsupported schema', () => {
   expect(() => resolvePinout(doc, { ...request, device: 'STM32F103R8T6' }))
     .toThrow(expect.objectContaining({ code: 'missing-data' }));
   expect(() => resolvePinout(doc, { ...request, signals: ['UNBONDED_SIGNAL'] }))
     .toThrow(expect.objectContaining({ code: 'missing-route' }));
   expect(() => resolvePinout({ ...doc, schema: 1 }, request)).toThrow(expect.objectContaining({ code: 'unsupported-data' }));
-  expect(() => resolvePinout({ ...doc, family: 'stm32h7' }, request)).toThrow(expect.objectContaining({ code: 'unsupported-data' }));
+  expect(resolvePinout({ ...doc, family: 'stm32h7' }, request).solutions).toHaveLength(2);
 });
 
 it('reports incomplete runtime bondout data without falling through to a generic exception', () => {
   const incomplete = JSON.parse('{"schema":2,"family":"stm32f1","gpios":[],"packages":[{"name":"LQFP48","variant":"STM32F103C8Tx"}]}');
   expect(() => resolvePinout(incomplete, request)).toThrow(expect.objectContaining({ code: 'missing-data' }));
+});
+
+it('normalizes schema v1 alternate and additional functions without inventing requirements', () => {
+  const legacy: McuJsonDocument = { ...doc, schema: 1, family: 'rp2040', gpios: [
+    { name: 'PA8', alternate_functions: { '7': ['USART1_TX', 'USART1_RX'] }, additional_functions: ['ADC_IN'] },
+  ] };
+  const routes = normalizePinout(legacy, request).routes;
+  expect(routes.map(({ signal, af, requires }) => ({ signal, af, requires }))).toEqual([
+    { signal: 'USART1_TX', af: 7, requires: {} }, { signal: 'USART1_RX', af: 7, requires: {} },
+    { signal: 'ADC_IN', af: undefined, requires: {} },
+  ]);
+  expect(resolvePinout(legacy, { ...request, signals: ['USART1_TX'] }).solutions[0].routes[0].af).toBe(7);
+});
+
+it('preserves metadata and enforces arbitrary shared field values', () => {
+  const swapped: McuJsonDocument = { ...doc, family: 'stm32g4', gpios: [
+    { name: 'PA8', functions: [{ signal: 'TX', af: 7, requires: { 'UART.CR2.SWAP': 1 }, provenance: 'fixture' } as any] },
+    { name: 'PB13', functions: [{ signal: 'RX', analog: true, requires: { 'UART.CR2.SWAP': 1, 'ROUTE.FIELD': 0 } }] },
+  ] };
+  const result = resolvePinout(swapped, { ...request, signals: ['TX', 'RX'] });
+  expect(result.solutions[0].configuration).toEqual({ 'UART.CR2.SWAP': 1, 'ROUTE.FIELD': 0 });
+  expect(result.solutions[0].routes[0]).toMatchObject({ af: 7, provenance: 'fixture' });
+  expect(() => resolvePinout(swapped, { ...request, signals: ['TX', 'RX'], configuration: { 'ROUTE.FIELD': 1 } }))
+    .toThrow(expect.objectContaining({ code: 'incompatible' }));
+});
+
+it('reports truncation and search exhaustion instead of presenting incomplete enumeration as complete', () => {
+  expect(resolvePinout(doc, { ...request, maxSolutions: 1 }).truncated).toBe(true);
+  expect(resolvePinout(doc, { ...request, maxSolutions: 2 }).truncated).toBe(false);
+  expect(() => resolvePinout(doc, { ...request, maxSearchNodes: 1 })).toThrow(expect.objectContaining({ code: 'search-limit' }));
+});
+
+it('rejects malformed constraints and unknown schema versions', () => {
+  const invalid = { ...doc, gpios: [{ name: 'PA8', functions: [{ signal: 'TX', requires: { FIELD: '1' } }] }] } as unknown as McuJsonDocument;
+  expect(() => normalizePinout(invalid, request)).toThrow(expect.objectContaining({ code: 'unsupported-data' }));
+  expect(() => normalizePinout({ ...doc, schema: 3 }, request)).toThrow(expect.objectContaining({ code: 'unsupported-data' }));
+});
+
+it('ships the ESM artifact generated from the TypeScript implementation', async () => {
+  const result = await build({ entryPoints: ['src/parser/headless-pinout.ts'], format: 'esm', platform: 'neutral',
+    target: 'es2020', write: false, outfile: 'src/parser/headless-pinout.mjs' });
+  expect(result.outputFiles[0].text).toBe(await readFile('src/parser/headless-pinout.mjs', 'utf8'));
 });

@@ -1,3 +1,26 @@
+# Headless pinout resolution
+
+`src/parser/headless-pinout.mjs` is a standalone ESM entry point with no UI,
+filesystem or network dependencies. `normalizePinout(document, { device,
+packageName })` returns bonded routes; `resolvePinout(document, { device,
+packageName, signals, configuration, maxSolutions, maxSearchNodes })` finds
+compatible assignments. It accepts schema 1 and 2, preserves route metadata,
+and treats all `requires` values, including zero, as exact shared constraints.
+Results retain request signal order. `truncated` indicates that additional
+solutions exist; `search-limit` is raised when the search-node limit is hit.
+Defaults are 1000 solutions and 100000 search nodes. Missing data, unsupported
+data, missing routes and incompatible requests have distinct error codes.
+
+Schema 1 lacks schema 2's explicit remap, swap and analog requirements. An AF
+number or `analog` flag describes a routing mode, not a complete register
+program. Catalogue omissions, board wiring, electrical safety and silicon
+behavior are not validated by this API. The browser continues to use its
+existing importer and solver; adopting this normalized model would require
+propagating route requirements through its signal and solver representations.
+
+The ESM artifact is generated from the TypeScript source using
+`npm run build:headless` after `npm ci`; regenerate it when the source changes.
+
 # STM32 Pinout Tool
 
 A browser-based tool for automatic STM32 pin assignment using constraint-based solving. Define your peripheral requirements in a simple constraint language, and the solver finds optimal pin assignments across multiple MCU variants.

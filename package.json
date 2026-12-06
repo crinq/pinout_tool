@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:headless": "esbuild src/parser/headless-pinout.ts --format=esm --platform=neutral --target=es2020 --outfile=src/parser/headless-pinout.mjs",
     "preview": "vite preview",
     "test": "vitest run"
   },
